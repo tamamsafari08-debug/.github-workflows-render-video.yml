@@ -1,0 +1,90 @@
+name: Parallel Render Video (Playwright + FFmpeg)
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Durasi video (detik)'
+        required: true
+        default: '15'
+      fps:
+        description: 'Frame per second (FPS)'
+        required: true
+        default: '30'
+
+jobs:
+  # TAHAP 1: Render paralel di 5 mesin sekaligus
+  render-chunks:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4] # 5 worker paralel (bisa dinaikkan sampai 10-20)
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Playwright & Chromium
+        run: |
+          pip install playwright
+          playwright install chromium
+          playwright install-deps chromium
+
+      - name: Render Chunk ${{ matrix.chunk }}
+        run: |
+          python render_chunk.py \
+            --chunk ${{ matrix.chunk }} \
+            --total-chunks 5 \
+            --duration ${{ github.event.inputs.duration }} \
+            --fps ${{ github.event.inputs.fps }}
+
+      - name: Upload Video Chunk
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.chunk }}
+          path: chunk_${{ matrix.chunk }}.mp4
+          retention-days: 1
+
+  # TAHAP 2: Gabungkan semua potongan video + audio
+  merge-video:
+    needs: render-chunks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download semua potongan video
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          merge-multiple: true
+
+      - name: Gabungkan dengan FFmpeg
+        run: |
+          # Buat daftar urutan file secara otomatis
+          for i in 0 1 2 3 4; do
+            echo "file 'chunk_${i}.mp4'" >> concat.txt
+          done
+
+          # Cek apakah ada file audio.mp3 di root repo
+          if [ -f "audio.mp3" ]; then
+            ffmpeg -f concat -safe 0 -i concat.txt -i audio.mp3 \
+              -c:v copy -c:a aac -b:a 192k -shortest output_final.mp4
+          else
+            ffmpeg -f concat -safe 0 -i concat.txt \
+              -c:v copy output_final.mp4
+          fi
+
+      - name: Upload Video Final
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-video-mp4
+          path: output_final.mp4
+          retention-days: 7
